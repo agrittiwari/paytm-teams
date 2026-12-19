@@ -1,6 +1,7 @@
 export const POLICY_OUTCOME = {
   ALLOW: 'allow',
   APPROVAL: 'approval-required',
+  AUTO_APPROVED: 'auto-approved',
   DECLINE: 'decline',
 };
 
@@ -51,6 +52,13 @@ export function evaluatePolicy(policy, payment) {
     return { outcome: POLICY_OUTCOME.DECLINE, reason: `The company pool has only ${money(availableFunds)} available.` };
   }
   if (amount > policy.approvalThreshold) {
+    const autoApprovalLimit = Number(policy.autoApprovalLimit) || 0;
+    if (payment.autoApprovalEnabled && autoApprovalLimit > policy.approvalThreshold && amount <= autoApprovalLimit) {
+      return {
+        outcome: POLICY_OUTCOME.AUTO_APPROVED,
+        reason: `Auto-approved under ${policy.name} up to ${money(autoApprovalLimit)}.`,
+      };
+    }
     return {
       outcome: POLICY_OUTCOME.APPROVAL,
       reason: `Payments above ${money(policy.approvalThreshold)} need approval from ${policy.approver}.`,

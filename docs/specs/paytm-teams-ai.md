@@ -63,6 +63,8 @@ AI adds context during the payment check by identifying unusual patterns and sug
 - **Receipt matching:** AI proposes transaction matches using available merchant, amount, date, and currency details. Show match evidence and confidence. A reviewer confirms uncertain matches; AI never deletes or overwrites a receipt or transaction.
 - **Exception queue:** include missing receipt, missing purpose, policy mismatch, approval pending/overdue, and unusual-spend signals. Each item links to transaction detail, effective policy, receipt evidence, AI rationale, and available human actions.
 - **Individual policy surface:** the employee Work Wallet shows the effective policy, current allocation/remaining amount, categories, limits, and receipt/approval requirements. The payment screen shows the specific rule result before confirmation and identifies whether a human decision is pending.
+- **Policy-based auto-approval:** an authorized admin can enable auto-approval separately for each employee. The employee must have an active assigned policy with an explicit auto-approval cap above its approval threshold and no higher than its per-payment limit. The employee toggle defaults off. Only payments above the normal approval threshold and at or below this cap may auto-approve; category, payment-method, transaction, monthly-allocation, company-fund, and other hard checks still run first. Payments beyond the cap follow the regular authorized approval path or decline on a hard rule. Record the policy version, cap, employee setting, outcome, and reason in the audit trail. AI signals do not affect auto-approval eligibility.
+- **Reimbursement planning:** a separate, future workflow may accept employee-paid business expenses, collect a bill and purpose, evaluate policy, and require finance review before logging an approved claim for settlement to the employee's salary account or Paytm account. The settlement record should include employee, approved amount, destination, reference, date, and settlement status. An approval creates a settlement record; it does not itself send money. Keep these claims distinct from company-funded Work Wallet transactions to prevent duplicate claims. Payroll and Paytm payout integrations are out of scope for the current prototype; see `docs/plans/reimbursement-settlement.md`.
 - **Auditability:** record policy create/edit/activate/pause/archive, assignment changes, evaluated rule/version and outcome, AI suggestions and confidence, reviewer corrections, approval/rejection actor and reason, and exception resolution.
 - **Permissions:** separate policy administration, policy assignment, transaction review, and approval permissions. Only authorized approvers can resolve approval-required payments.
 - **Prototype alignment:** the current Expo prototype supplies Admin Settings, employee Work Wallet, editable payment, receipt/purpose, and confirmation surfaces using dummy data. This spec defines the production behavior and additional policy/receipt/exception flows; it does not treat the prototype’s mock state as a backend contract.
@@ -75,6 +77,7 @@ AI adds context during the payment check by identifying unusual patterns and sug
 - Verify approval-required payments cannot complete until an authorized approver approves them; unauthorized users cannot approve.
 - Verify a decline cannot be bypassed from the employee payment flow.
 - Verify policy assignment precedence and conflict feedback for direct, team, role, and company-default scopes.
+- Verify employee-level auto-approval is off by default, only applies to an active assigned policy's configured cap, and cannot bypass a hard limit or company-fund check; verify both the employee-facing reason and audit record.
 - Verify AI explanations cite rule evidence and cannot alter the deterministic result.
 - Verify matched receipts link to the intended transaction, uncertain suggestions require human confirmation, and missing fields become actionable exceptions.
 - Verify reviewer corrections, approval decisions, and exception resolution are reflected in audit history.
@@ -86,7 +89,7 @@ AI adds context during the payment check by identifying unusual patterns and sug
 - Credit lines, lending partners, or changing the source of company funding.
 - Building a new personal wallet, changing personal payment behavior, or mixing personal and company funds.
 - AI making final approve/decline decisions, editing company policies, or autonomously changing employee allocations.
-- Automatic reimbursement of out-of-policy or personally paid expenses.
+- Automatic reimbursement payouts, out-of-policy reimbursements, and payroll/Paytm settlement integrations. A future finance-reviewed reimbursement log is described in the plan document; this is not implemented by the prototype.
 - Accounting-platform integrations, export formats, or tax filing rules beyond preserving transaction and receipt data for later integration work.
 - Defining regulatory eligibility for QR, UPI, wallet, or issuer payment rails; those remain feasibility and compliance gates.
 - A general-purpose conversational AI assistant unrelated to payment policy, receipts, and finance exceptions.

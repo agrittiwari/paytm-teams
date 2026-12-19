@@ -2,6 +2,7 @@
   "expo": {
     "name": "paytm-teams-demo",
     "slug": "paytm-teams-demo",
+    "scheme": "paytmteams",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -18,7 +19,22 @@
       }
     },
     "web": {
-      "favicon": "./assets/favicon.png"
-    }
+      "favicon": "./assets/favicon.png",
+      "output": "single"
+    },
+    "plugins": [
+      "expo-router"
+    ],
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "cf70b880-6fbd-487b-98e9-167439cfffca"
+      }
+    },
+    "owner": "agrittiwari"
   }
 }

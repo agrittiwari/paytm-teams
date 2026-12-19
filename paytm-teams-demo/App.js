@@ -1,0 +1,373 @@
+import React, { useMemo, useState } from 'react';
+import { SafeAreaView, ScrollView, StatusBar, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { evaluatePolicy, getAiReviewSignal, getTransactionExceptions, resolvePolicyAssignment } from './src/domain/policy';
+
+const C = { blue: '#103F91', cyan: '#16B9D6', ink: '#18202B', muted: '#78818C', bg: '#F4F6F9', line: '#E7EAF0', green: '#16866A', red: '#C64848', amber: '#B97816', paleBlue: '#EAF2FF', white: '#FFFFFF' };
+const EMPLOYEE = { name: 'Alex Morgan', team: 'Field Team', role: 'Field associate' };
+const initialPolicies = [
+  { id: 'field', name: 'Field team spend', description: 'Daily travel and field operations.', status: 'Active', assignment: { scope: 'team', value: 'Field Team' }, transactionLimit: 5000, monthlyLimit: 12000, approvalThreshold: 3000, receiptThreshold: 500, purposeRequired: true, approver: 'Finance team', categories: ['Travel', 'Meals', 'Fuel', 'Office supplies'], paymentMethods: ['UPI QR', 'Paytm checkout'], updated: 'Updated today' },
+  { id: 'operations', name: 'Operations spend', description: 'Team meals and office purchases.', status: 'Active', assignment: { scope: 'team', value: 'Operations Team' }, transactionLimit: 3000, monthlyLimit: 8000, approvalThreshold: 2000, receiptThreshold: 500, purposeRequired: true, approver: 'Operations manager', categories: ['Meals', 'Office supplies'], paymentMethods: ['UPI QR'], updated: 'Updated 12 Dec' },
+  { id: 'draft', name: 'Service team travel', description: 'Draft policy for service visits.', status: 'Draft', assignment: { scope: 'team', value: 'Service Team' }, transactionLimit: 5000, monthlyLimit: 15000, approvalThreshold: 3000, receiptThreshold: 500, purposeRequired: true, approver: 'Finance team', categories: ['Travel', 'Fuel'], paymentMethods: ['UPI QR'], updated: 'Created 10 Dec' },
+];
+const initialTransactions = [
+  { id: 1, merchant: 'City Cab Co.', employee: 'Alex Morgan', team: 'Field Team', amount: 680, time: 'Today · 10:42 AM', purpose: 'Site visit · Downtown', category: 'Travel', status: 'Approved', icon: '🚕', receiptRequired: true, receipt: true, purposeRequired: true, policyId: 'field', policyReason: 'Travel is permitted and within limits.' },
+  { id: 2, merchant: 'Corner Cafe', employee: 'Jamie Rivera', team: 'Operations Team', amount: 425, time: 'Today · 9:18 AM', purpose: 'Team meeting', category: 'Meals', status: 'Needs receipt', icon: '☕', receiptRequired: true, receipt: false, purposeRequired: true, policyId: 'operations', policyReason: 'Meals are permitted and within limits.', receiptSuggestion: { confidence: 0.82, evidence: 'Cafe receipt: merchant and ₹425 total match this payment' } },
+  { id: 3, merchant: 'Fuel Stop', employee: 'Alex Morgan', team: 'Field Team', amount: 2100, time: 'Yesterday · 6:32 PM', purpose: 'Vehicle fuel', category: 'Fuel', status: 'Approved', icon: '⛽', receiptRequired: true, receipt: true, purposeRequired: true, policyId: 'field', policyReason: 'Fuel is permitted and within limits.' },
+  { id: 4, merchant: 'Travel Depot', employee: 'Alex Morgan', team: 'Field Team', amount: 3600, time: 'Yesterday · 2:06 PM', purpose: 'Regional client visits', category: 'Travel', status: 'Pending approval', icon: '🚕', receiptRequired: true, receipt: true, purposeRequired: true, aiSignal: { kind: 'unusual-spend', label: 'AI suggests review', reason: 'This amount is higher than Alex’s usual travel payment.' }, policyId: 'field', policyReason: 'Payments above ₹3,000 need approval from Finance team.' },
+];
+
+const money = (value) => `₹${Number(value || 0).toLocaleString('en-IN')}`;
+
+function Header({ eyebrow, title, right }) {
+  return <View style={s.header}><View style={{ flex: 1 }}><Text style={s.eyebrow}>{eyebrow}</Text><Text style={s.title}>{title}</Text></View>{right}</View>;
+}
+
+function Badge({ children, tone = 'blue' }) {
+  const colors = tone === 'green' ? [C.green, '#E5F5EF'] : tone === 'amber' ? [C.amber, '#FFF3DE'] : tone === 'red' ? [C.red, '#FDEBEC'] : [C.blue, C.paleBlue];
+  return <Text style={[s.badge, { color: colors[0], backgroundColor: colors[1] }]}>{children}</Text>;
+}
+
+function SectionTitle({ children, action }) {
+  return <View style={s.sectionHead}><Text style={s.sectionTitle}>{children}</Text>{action}</View>;
+}
+
+function TxRow({ tx, policy, action }) {
+  const exceptions = getTransactionExceptions(tx, policy);
+  return <View style={s.txRow}>
+    <View style={s.txIcon}><Text style={{ fontSize: 19 }}>{tx.icon || '🧾'}</Text></View>
+    <View style={{ flex: 1, minWidth: 0 }}><Text style={s.txTitle} numberOfLines={1}>{tx.merchant}</Text><Text style={s.txSub}>{tx.employee} · {tx.team}</Text><Text style={s.txSub}>{tx.purpose || 'Purpose not added'}</Text>{exceptions.map((item) => <Text key={item.kind} style={s.exceptionLine}>• {item.label}</Text>)}</View>
+    <View style={{ alignItems: 'flex-end', marginLeft: 7 }}><Text style={s.txAmount}>{money(tx.amount)}</Text><Badge tone={tx.status === 'Approved' ? 'green' : tx.status === 'Declined' ? 'red' : tx.status === 'Pending approval' ? 'amber' : 'blue'}>{tx.status}</Badge>{action}</View>
+  </View>;
+}
+
+function PrimaryButton({ children, onPress, disabled = false }) {
+  return <TouchableOpacity disabled={disabled} onPress={onPress} style={[s.primaryButton, disabled && s.disabledButton]}><Text style={s.primaryText}>{children}</Text></TouchableOpacity>;
+}
+
+export default function App() {
+  const [role, setRole] = useState('admin');
+  const [roleMenu, setRoleMenu] = useState(false);
+  const [tab, setTab] = useState('Overview');
+  const [settingsPage, setSettingsPage] = useState('');
+  const [teamAccess, setTeamAccess] = useState({ 'Alex Morgan': true, 'Jamie Rivera': true, 'Taylor Reed': true, 'Casey Lane': true, 'Jordan Quinn': true });
+  const [notificationPrefs, setNotificationPrefs] = useState({ approvals: true, exceptions: true, weekly: false });
+  const [policies, setPolicies] = useState(initialPolicies);
+  const [editingPolicyId, setEditingPolicyId] = useState('field');
+  const [policyForm, setPolicyForm] = useState(null);
+  const [transactions, setTransactions] = useState(initialTransactions);
+  const [auditEvents, setAuditEvents] = useState([{ id: 'seed', event: 'Demo audit trail ready', detail: 'Policy checks, approvals, and receipt matches are recorded here.' }]);
+  const [notice, setNotice] = useState('');
+  const [amount, setAmount] = useState('680');
+  const [purposeText, setPurposeText] = useState('Site visit · Downtown');
+  const [receipt, setReceipt] = useState(false);
+  const [payStack, setPayStack] = useState(['payment-source']);
+  const [lastPayment, setLastPayment] = useState(null);
+  const payState = payStack[payStack.length - 1];
+
+  const spent = useMemo(() => transactions.filter((tx) => tx.status !== 'Declined').reduce((sum, tx) => sum + tx.amount, 0), [transactions]);
+  const employeeSpent = useMemo(() => transactions.filter((tx) => tx.employee === EMPLOYEE.name && tx.status !== 'Declined').reduce((sum, tx) => sum + tx.amount, 0), [transactions]);
+  const activePolicy = useMemo(() => resolvePolicyAssignment(policies, EMPLOYEE), [policies]);
+  const decision = useMemo(() => evaluatePolicy(activePolicy, { amount, category: 'Travel', method: 'UPI QR', monthlySpent: employeeSpent }), [activePolicy, amount, employeeSpent]);
+  const aiSignal = useMemo(() => getAiReviewSignal({ amount, category: 'Travel' }), [amount]);
+  const exceptions = useMemo(() => transactions.flatMap((tx) => {
+    const policy = policies.find((item) => item.id === tx.policyId);
+    return getTransactionExceptions(tx, policy).map((item) => ({ ...item, transaction: tx, policy }));
+  }), [policies, transactions]);
+  const pool = 250000;
+
+  function notify(message) {
+    setNotice(message);
+    setTimeout(() => setNotice(''), 2400);
+  }
+
+  function updateTransaction(id, update) {
+    setTransactions((current) => current.map((tx) => tx.id === id ? { ...tx, ...update } : tx));
+  }
+
+  function recordAudit(event, detail) {
+    setAuditEvents((current) => [{ id: Date.now(), event, detail }, ...current]);
+  }
+
+  function handleException(tx, kind) {
+    if (kind === 'approval' && tx.status === 'Pending approval') {
+      updateTransaction(tx.id, { status: 'Approved', approvalReason: 'Approved by Finance team' });
+      recordAudit('Payment approved', `${money(tx.amount)} at ${tx.merchant} · Finance team`);
+      notify('Approved by an authorized approver');
+      return;
+    }
+    if (kind === 'receipt' && tx.receiptRequired && !tx.receipt) {
+      updateTransaction(tx.id, { receipt: true, status: 'Approved', receiptMatch: tx.receiptSuggestion || { confidence: 0.98, evidence: 'Merchant and amount match' } });
+      recordAudit('Receipt match confirmed', `${money(tx.amount)} at ${tx.merchant} · confirmed by Finance`);
+      notify('Receipt matched and confirmed');
+      return;
+    }
+    if (kind === 'ai' && tx.aiSignal) {
+      updateTransaction(tx.id, { aiSignal: null });
+      recordAudit('AI review signal dismissed', `${money(tx.amount)} at ${tx.merchant} · Finance review`);
+      notify('AI review signal dismissed by Finance');
+      return;
+    }
+    if (kind === 'purpose' && !tx.purpose?.trim()) {
+      updateTransaction(tx.id, { purpose: 'Business purpose confirmed by Finance' });
+      recordAudit('Business purpose added', `${money(tx.amount)} at ${tx.merchant} · Finance review`);
+      notify('Business purpose added');
+    }
+  }
+
+  function createPolicy() {
+    const draft = { ...initialPolicies[0], id: `policy-${Date.now()}`, name: 'New spending policy', description: 'Add a short description.', status: 'Draft', assignment: { scope: 'team', value: 'Field Team' }, updated: 'Created just now' };
+    setPolicies((current) => [draft, ...current]);
+    setEditingPolicyId(draft.id);
+    setPolicyForm({ ...draft, categories: [...draft.categories], paymentMethods: [...draft.paymentMethods] });
+    setSettingsPage('policy-detail');
+  }
+
+  function openPolicy(policy) {
+    setEditingPolicyId(policy.id);
+    setPolicyForm({ ...policy, categories: [...policy.categories], paymentMethods: [...policy.paymentMethods] });
+    setSettingsPage('policy-detail');
+  }
+
+  function savePolicy() {
+    if (!policyForm.name.trim()) return notify('Add a policy name before saving');
+    setPolicies((current) => current.map((policy) => policy.id === editingPolicyId ? { ...policyForm, updated: 'Updated just now' } : policy));
+    recordAudit('Policy saved', `${policyForm.name} · ${policyForm.status} · ${policyForm.assignment.scope}: ${policyForm.assignment.value}`);
+    setPolicyForm(null);
+    setSettingsPage('policies');
+    notify('Policy saved');
+  }
+
+  function changePolicyStatus(status) {
+    setPolicyForm((current) => ({ ...current, status }));
+    setPolicies((current) => current.map((policy) => policy.id === editingPolicyId ? { ...policy, status, updated: 'Updated just now' } : policy));
+    recordAudit(`Policy ${status.toLowerCase()}`, policyForm.name);
+    notify(`Policy ${status.toLowerCase()}`);
+  }
+
+  function toggleItem(field, value) {
+    setPolicyForm((current) => ({
+      ...current,
+      [field]: current[field].includes(value) ? current[field].filter((item) => item !== value) : [...current[field], value],
+    }));
+  }
+
+  function makePayment() {
+    if (payState === 'payment-source') {
+      if (decision.outcome === 'decline') return notify(decision.reason);
+      setPayStack((current) => [...current, 'receipt-purpose']);
+      return;
+    }
+    const pendingApproval = decision.outcome === 'approval-required';
+    const transaction = {
+      id: Date.now(), merchant: 'City Cab Co.', employee: EMPLOYEE.name, team: EMPLOYEE.team,
+      amount: Number(amount) || 0, time: 'Just now', purpose: purposeText.trim(), category: 'Travel',
+      status: pendingApproval ? 'Pending approval' : 'Approved', icon: '🚕',
+      receiptRequired: Number(amount) >= activePolicy.receiptThreshold, receipt,
+      purposeRequired: activePolicy.purposeRequired, policyId: activePolicy.id, policyReason: decision.reason, aiSignal,
+      approvalReason: pendingApproval ? '' : null,
+    };
+    setTransactions((current) => [transaction, ...current]);
+    recordAudit('Policy checked', `${money(transaction.amount)} at ${transaction.merchant} · ${activePolicy.name} · ${decision.outcome}`);
+    if (pendingApproval) recordAudit('Approval requested', `${money(transaction.amount)} at ${transaction.merchant} · ${activePolicy.approver}`);
+    setLastPayment({ ...transaction, outcome: decision.outcome, policyName: activePolicy.name, decisionReason: decision.reason });
+    setPayStack((current) => [...current, 'confirmation']);
+    notify(pendingApproval ? 'Payment sent for approval' : 'Payment complete');
+  }
+
+  function resetPayment() {
+    setPayStack(['payment-source']);
+    setAmount('680');
+    setPurposeText('');
+    setReceipt(false);
+    setLastPayment(null);
+    setTab('Home');
+  }
+
+  function switchRole(nextRole) {
+    setRole(nextRole);
+    setTab(nextRole === 'admin' ? 'Overview' : 'Home');
+    setSettingsPage('');
+    setRoleMenu(false);
+    setPayStack(['payment-source']);
+  }
+
+  const adminTitle = tab === 'Overview' ? 'Company overview' : tab === 'People' ? 'Your people' : tab === 'Activity' ? 'Finance review' : settingsPage === 'policy-detail' ? policyForm?.name || 'Policy' : settingsPage === 'policies' ? 'Policies' : settingsPage === 'profile' ? 'Company profile' : settingsPage === 'access' ? 'Team access' : settingsPage === 'notifications' ? 'Notifications' : 'Company settings';
+  const policyConflict = policyForm && policies.find((policy) => policy.id !== editingPolicyId && policy.status === 'Active' && policyForm.status === 'Active' && policy.assignment.scope === policyForm.assignment.scope && policy.assignment.value === policyForm.assignment.value);
+
+  return <SafeAreaView style={s.safe}>
+    <StatusBar barStyle="dark-content" backgroundColor={C.bg} />
+    <View style={s.topbar}>
+      <View style={s.brand}><Text style={s.brandPay}>pay</Text><Text style={s.brandTm}>tm</Text><Text style={s.brandTeams}> TEAMS</Text></View>
+      <TouchableOpacity onPress={() => setRoleMenu((open) => !open)} style={s.roleSwitch}><Text style={s.roleDot}>●</Text><Text style={s.roleText}>{role === 'admin' ? 'Admin view' : 'Employee view'}</Text><Text style={s.chev}>⌄</Text></TouchableOpacity>
+    </View>
+    {roleMenu && <View style={s.roleMenu}>
+      <Text style={s.menuTitle}>Switch workspace</Text>
+      {[['admin', 'Company admin', 'Acme Field Co.'], ['employee', 'Work Wallet', 'Alex Morgan']].map(([value, title, detail]) => <TouchableOpacity key={value} style={s.menuOption} onPress={() => switchRole(value)}><View style={[s.menuDot, { backgroundColor: role === value ? C.blue : '#D9DEE7' }]} /><View style={{ flex: 1 }}><Text style={s.menuOptionTitle}>{title}</Text><Text style={s.menuOptionSub}>{detail}</Text></View><Text style={{ color: C.blue }}>{role === value ? '✓' : ''}</Text></TouchableOpacity>)}
+    </View>}
+
+    {role === 'admin' ? <>
+      <ScrollView contentContainerStyle={s.content} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+        <Header eyebrow="ACME FIELD CO. · FINANCE" title={adminTitle} right={<View style={s.avatar}><Text style={s.avatarText}>MA</Text></View>} />
+        {tab === 'Overview' && <>
+          <View style={s.companyLine}><View style={s.companyLogo}><Text style={{ color: C.blue, fontWeight: '900' }}>A</Text></View><View style={{ flex: 1 }}><Text style={s.companyName}>Acme Field Co.</Text><Text style={s.smallMuted}>Business account · Verified</Text></View><Badge tone="green">ACTIVE</Badge></View>
+          <View style={s.balanceCard}><View style={s.balanceHead}><Text style={s.balanceEyebrow}>COMPANY SPENDING POOL</Text><Badge tone="green">FUNDED</Badge></View><Text style={s.poolAmount}>{money(pool - spent)}</Text><Text style={s.balanceCaption}>available of {money(pool)} funded this month</Text><View style={s.progressTrack}><View style={[s.progressFill, { width: `${Math.min(100, spent / pool * 100)}%` }]} /></View><View style={s.balanceFoot}><Text style={s.balanceFootText}>{money(spent)} spent</Text><Text style={s.balanceFootText}>Resets 1 Jan</Text></View></View>
+          <SectionTitle>Needs attention <Badge tone="amber">{exceptions.length} items</Badge></SectionTitle>
+          {exceptions.length ? <View style={s.card}>{exceptions.slice(0, 3).map((item, index) => <View key={`${item.transaction.id}-${item.kind}-${index}`} style={s.exceptionCard}><View style={{ flex: 1 }}><Text style={s.exceptionTitle}>{item.label}</Text><Text style={s.txSub}>{item.transaction.merchant} · {money(item.transaction.amount)}</Text><Text style={s.exceptionDetail}>{item.detail}</Text></View><TouchableOpacity style={s.smallButton} onPress={() => { setTab('Activity'); setSettingsPage(''); }}><Text style={s.smallButtonText}>Review</Text></TouchableOpacity></View>)}</View> : <View style={s.infoBox}><Text style={s.infoTitle}>All caught up</Text><Text style={s.infoText}>No receipts, approvals, or policy signals need review.</Text></View>}
+          <SectionTitle>Policy status <TouchableOpacity onPress={() => { setTab('Settings'); setSettingsPage('policies'); }}><Text style={s.link}>Manage →</Text></TouchableOpacity></SectionTitle>
+          <View style={s.policySummary}><View style={s.policyIcon}><Text style={{ color: C.green, fontWeight: '900' }}>✓</Text></View><View style={{ flex: 1 }}><Text style={s.txTitle}>{policies.filter((policy) => policy.status === 'Active').length} active policies</Text><Text style={s.txSub}>Policy rules run before each Work payment.</Text></View><Text style={s.chev}>›</Text></View>
+          <SectionTitle>Recent payments <TouchableOpacity onPress={() => setTab('Activity')}><Text style={s.link}>View all →</Text></TouchableOpacity></SectionTitle>
+          <View style={s.card}>{transactions.slice(0, 3).map((tx) => <TxRow key={tx.id} tx={tx} policy={policies.find((policy) => policy.id === tx.policyId)} />)}</View>
+        </>}
+
+        {tab === 'People' && <>
+          <Text style={s.pageIntro}>Access and spending allocations for your team.</Text>
+          <TouchableOpacity style={s.secondaryButton} onPress={() => notify('Demo invite link copied')}><Text style={s.secondaryText}>＋  Invite employees</Text></TouchableOpacity>
+          <View style={s.card}>{[
+            ['Alex Morgan', 'Field Team', '₹12,000', 'AM'], ['Jamie Rivera', 'Operations Team', '₹8,000', 'JR'], ['Taylor Reed', 'Service Team', '₹15,000', 'TR'], ['Casey Lane', 'Field Team', '₹10,000', 'CL'], ['Jordan Quinn', 'Operations Team', '₹8,000', 'JQ'],
+          ].map(([name, team, allocation, initials]) => {
+            const assigned = resolvePolicyAssignment(policies, { name, team, role: 'Employee' });
+            return <View key={name} style={s.personRow}><View style={s.personAvatar}><Text style={s.personInitial}>{initials}</Text></View><View style={{ flex: 1 }}><Text style={s.txTitle}>{name}</Text><Text style={s.txSub}>{team} · {assigned?.name || 'No active policy'}</Text></View><View style={{ alignItems: 'flex-end' }}><Text style={s.personBudget}>{allocation}</Text><Text style={s.txSub}>allocation</Text></View></View>;
+          })}</View>
+          <View style={s.infoBox}><Text style={s.infoTitle}>Company funded</Text><Text style={s.infoText}>Allocations set spending limits from the company pool. Employees never need to use personal funds.</Text></View>
+        </>}
+
+        {tab === 'Activity' && <>
+          <Text style={s.pageIntro}>Review approval requests, receipts, and AI suggestions. Human reviewers make the final decision.</Text>
+          <SectionTitle>Review queue <Badge tone={exceptions.length ? 'amber' : 'green'}>{exceptions.length}</Badge></SectionTitle>
+          {exceptions.length ? exceptions.map((item, index) => <View key={`${item.transaction.id}-${item.kind}-${index}`} style={s.reviewCard}>
+            <View style={s.reviewHead}><View style={{ flex: 1 }}><Text style={s.exceptionTitle}>{item.label}</Text><Text style={s.txSub}>{item.transaction.employee} · {item.transaction.team}</Text></View><Text style={s.txAmount}>{money(item.transaction.amount)}</Text></View>
+            <Text style={s.exceptionDetail}>{item.detail}</Text>
+            <View style={s.reviewEvidence}><Text style={s.evidenceLabel}>PAYMENT</Text><Text style={s.evidenceText}>{item.transaction.merchant} · {item.transaction.purpose || 'Purpose missing'}</Text><Text style={s.evidenceLabel}>POLICY</Text><Text style={s.evidenceText}>{item.policy?.name || 'No active policy'} · {item.transaction.policyReason}</Text>{item.transaction.receiptSuggestion && <Text style={s.evidenceText}>Receipt suggestion · {Math.round(item.transaction.receiptSuggestion.confidence * 100)}% match · {item.transaction.receiptSuggestion.evidence}</Text>}{item.transaction.receiptMatch && <Text style={s.evidenceText}>Confirmed receipt · {Math.round(item.transaction.receiptMatch.confidence * 100)}% match · {item.transaction.receiptMatch.evidence}</Text>}</View>
+            {item.kind !== 'policy' && <View style={s.reviewActions}><TouchableOpacity style={s.smallButton} onPress={() => handleException(item.transaction, item.kind)}><Text style={s.smallButtonText}>{item.kind === 'approval' ? 'Approve' : item.kind === 'receipt' ? 'Confirm match' : item.kind === 'purpose' ? 'Add purpose' : 'Dismiss signal'}</Text></TouchableOpacity>{item.kind === 'approval' && <TouchableOpacity style={s.rejectButton} onPress={() => { updateTransaction(item.transaction.id, { status: 'Declined', policyReason: 'Rejected by authorized approver' }); recordAudit('Payment rejected', `${money(item.transaction.amount)} at ${item.transaction.merchant} · Authorized approver`); notify('Payment declined by an authorized approver'); }}><Text style={s.rejectText}>Reject</Text></TouchableOpacity>}</View>}
+          </View>) : <View style={s.infoBox}><Text style={s.infoTitle}>No open exceptions</Text><Text style={s.infoText}>New receipts and payment signals will appear here.</Text></View>}
+          <SectionTitle>All payments</SectionTitle>
+          <View style={s.card}>{transactions.map((tx) => <TxRow key={tx.id} tx={tx} policy={policies.find((policy) => policy.id === tx.policyId)} />)}</View>
+          <TouchableOpacity style={s.secondaryButton} onPress={() => notify('Demo transaction export prepared')}><Text style={s.secondaryText}>↓  Export records</Text></TouchableOpacity>
+          <SectionTitle>Audit history</SectionTitle>
+          <View style={s.auditCard}>{auditEvents.slice(0, 8).map((item) => <View key={item.id} style={s.auditRow}><Text style={s.auditEvent}>{item.event}</Text><Text style={s.txSub}>{item.detail}</Text><Text style={s.auditTime}>Just now · Demo</Text></View>)}</View>
+        </>}
+
+        {tab === 'Settings' && <>
+          {settingsPage === 'policy-detail' && policyForm ? <>
+            <TouchableOpacity style={s.backLink} onPress={() => { setPolicyForm(null); setSettingsPage('policies'); }}><Text style={s.link}>‹  All policies</Text><Badge tone={policyForm.status === 'Active' ? 'green' : 'amber'}>{policyForm.status.toUpperCase()}</Badge></TouchableOpacity>
+            <Text style={s.pageIntro}>Company rules decide payment outcomes. AI can explain and flag patterns, but cannot change a rule.</Text>
+            <Text style={s.fieldLabel}>Policy name</Text><TextInput style={s.input} value={policyForm.name} onChangeText={(value) => setPolicyForm((current) => ({ ...current, name: value }))} placeholder="e.g. Field team spend" />
+            <Text style={s.fieldLabel}>Description</Text><TextInput style={s.input} value={policyForm.description} onChangeText={(value) => setPolicyForm((current) => ({ ...current, description: value }))} placeholder="What does this policy cover?" />
+            <SectionTitle>Spending rules</SectionTitle>
+            {[
+              ['transactionLimit', 'Per-payment limit'], ['monthlyLimit', 'Monthly allocation'], ['approvalThreshold', 'Approval above'], ['receiptThreshold', 'Receipt required from'],
+            ].map(([key, label]) => <View key={key} style={s.formRow}><Text style={s.settingLabel}>{label}</Text><View style={s.amountField}><Text style={s.currency}>₹</Text><TextInput style={s.amountFieldInput} value={String(policyForm[key])} onChangeText={(value) => setPolicyForm((current) => ({ ...current, [key]: Number(value.replace(/[^0-9]/g, '')) || 0 }))} keyboardType="number-pad" /></View></View>)}
+            <Text style={s.fieldLabel}>Allowed categories</Text><View style={s.chipWrap}>{['Travel', 'Meals', 'Fuel', 'Office supplies'].map((value) => <TouchableOpacity key={value} onPress={() => toggleItem('categories', value)} style={[s.chip, policyForm.categories.includes(value) && s.chipActive]}><Text style={[s.chipText, policyForm.categories.includes(value) && s.chipTextActive]}>{policyForm.categories.includes(value) ? '✓ ' : ''}{value}</Text></TouchableOpacity>)}</View>
+            <Text style={s.fieldLabel}>Payment methods</Text><View style={s.chipWrap}>{['UPI QR', 'Paytm checkout'].map((value) => <TouchableOpacity key={value} onPress={() => toggleItem('paymentMethods', value)} style={[s.chip, policyForm.paymentMethods.includes(value) && s.chipActive]}><Text style={[s.chipText, policyForm.paymentMethods.includes(value) && s.chipTextActive]}>{policyForm.paymentMethods.includes(value) ? '✓ ' : ''}{value}</Text></TouchableOpacity>)}</View>
+            <Text style={s.fieldLabel}>Who approves?</Text><TextInput style={s.input} value={policyForm.approver} onChangeText={(value) => setPolicyForm((current) => ({ ...current, approver: value }))} placeholder="Authorized approver group" />
+            <SectionTitle>Assignment</SectionTitle>
+            <View style={s.chipWrap}>{[['company', 'Company default'], ['role', 'Role'], ['team', 'Team'], ['employee', 'Employee']].map(([scope, title]) => <TouchableOpacity key={scope} onPress={() => setPolicyForm((current) => ({ ...current, assignment: { scope, value: scope === 'company' ? 'default' : scope === 'role' ? 'Field associate' : scope === 'team' ? 'Field Team' : 'Alex Morgan' } }))} style={[s.chip, policyForm.assignment.scope === scope && s.chipActive]}><Text style={[s.chipText, policyForm.assignment.scope === scope && s.chipTextActive]}>{title}</Text></TouchableOpacity>)}</View>
+            {policyForm.assignment.scope !== 'company' && <Text style={s.assignmentValue}>Assigned to {policyForm.assignment.value}</Text>}
+            {policyConflict && <View style={s.conflictBox}><Text style={s.conflictTitle}>Assignment conflict</Text><Text style={s.infoText}>{policyConflict.name} already has the same active assignment. Resolve it before saving.</Text></View>}
+            <Text style={s.fieldLabel}>Business purpose</Text><TouchableOpacity style={s.settingRow} onPress={() => setPolicyForm((current) => ({ ...current, purposeRequired: !current.purposeRequired }))}><Text style={s.settingLabel}>Require a business purpose</Text><Text style={s.link}>{policyForm.purposeRequired ? 'On ✓' : 'Off'}</Text></TouchableOpacity>
+            <Text style={s.auditText}>Last changed by Morgan Admin · {policyForm.updated}</Text>
+            <PrimaryButton disabled={Boolean(policyConflict)} onPress={savePolicy}>Save policy</PrimaryButton>
+            <TouchableOpacity style={s.secondaryButton} onPress={() => changePolicyStatus(policyForm.status === 'Active' ? 'Paused' : 'Active')}><Text style={s.secondaryText}>{policyForm.status === 'Active' ? 'Pause policy' : 'Activate policy'}</Text></TouchableOpacity>
+            {policyForm.status !== 'Archived' && <TouchableOpacity style={s.archiveButton} onPress={() => changePolicyStatus('Archived')}><Text style={s.archiveText}>Archive policy</Text></TouchableOpacity>}
+          </> : settingsPage === 'policies' ? <>
+            <Text style={s.pageIntro}>Active policies run before payment. Draft and paused policies do not affect Work Wallet decisions.</Text>
+            <PrimaryButton onPress={createPolicy}>＋  Create policy</PrimaryButton>
+            <View style={s.policyList}>{policies.map((policy) => <TouchableOpacity key={policy.id} style={s.policyCard} onPress={() => openPolicy(policy)}><View style={s.policyCardHead}><View style={{ flex: 1 }}><Text style={s.txTitle}>{policy.name}</Text><Text style={s.txSub}>{policy.assignment.scope === 'company' ? 'Company default' : `${policy.assignment.scope}: ${policy.assignment.value}`}</Text></View><Badge tone={policy.status === 'Active' ? 'green' : 'amber'}>{policy.status.toUpperCase()}</Badge></View><Text style={s.policyDescription}>{policy.description}</Text><Text style={s.policyMeta}>{money(policy.transactionLimit)} per payment · {money(policy.monthlyLimit)} monthly · {policy.categories.length} categories</Text><View style={s.policyCardFoot}><Text style={s.txSub}>{policy.updated}</Text><Text style={s.link}>Edit  ›</Text></View></TouchableOpacity>)}</View>
+          </> : settingsPage === 'profile' ? <>
+            <TouchableOpacity style={s.backLink} onPress={() => setSettingsPage('')}><Text style={s.link}>‹  Settings</Text><Badge tone="green">VERIFIED</Badge></TouchableOpacity>
+            <Text style={s.pageIntro}>Business details used for company spending and finance records.</Text>
+            <View style={s.policyDetails}><Text style={s.eyebrow}>BUSINESS DETAILS</Text><View style={s.detailLine}><Text style={s.detailLabel}>Company name</Text><Text style={s.detailValue}>Acme Field Co.</Text></View><View style={s.detailLine}><Text style={s.detailLabel}>Account type</Text><Text style={s.detailValue}>Registered business</Text></View><View style={s.detailLine}><Text style={s.detailLabel}>Verification</Text><Text style={s.detailValue}>Complete</Text></View><View style={s.detailLine}><Text style={s.detailLabel}>Office</Text><Text style={s.detailValue}>Central District · Demo</Text></View></View>
+            <View style={s.infoBox}><Text style={s.infoTitle}>Business verified</Text><Text style={s.infoText}>Company funding and policy controls are enabled for this demo account.</Text></View>
+            <PrimaryButton onPress={() => notify('Profile update request recorded · Demo')}>Request a profile update</PrimaryButton>
+          </> : settingsPage === 'access' ? <>
+            <TouchableOpacity style={s.backLink} onPress={() => setSettingsPage('')}><Text style={s.link}>‹  Settings</Text><Text style={s.stepText}>5 MEMBERS</Text></TouchableOpacity>
+            <Text style={s.pageIntro}>Choose who can spend company funds and what they can manage.</Text>
+            <PrimaryButton onPress={() => notify('Demo invite link copied')}>＋  Invite employee</PrimaryButton>
+            <View style={s.card}>{[
+              ['Alex Morgan', 'Field associate', 'Field Team'], ['Jamie Rivera', 'Operations associate', 'Operations Team'], ['Taylor Reed', 'Service associate', 'Service Team'], ['Casey Lane', 'Field associate', 'Field Team'], ['Jordan Quinn', 'Finance manager', 'Operations Team'],
+            ].map(([name, roleName, team]) => <View key={name} style={s.personRow}><View style={s.personAvatar}><Text style={s.personInitial}>{name.split(' ').map((part) => part[0]).join('')}</Text></View><View style={{ flex: 1 }}><Text style={s.txTitle}>{name}</Text><Text style={s.txSub}>{roleName} · {team}</Text></View><TouchableOpacity onPress={() => setTeamAccess((current) => ({ ...current, [name]: !current[name] }))}><Text style={[s.smallButtonText, { color: teamAccess[name] ? C.green : C.red }]}>{teamAccess[name] ? 'Active' : 'Removed'}</Text></TouchableOpacity></View>)}</View>
+            <Text style={s.policyFooter}>Removing access immediately blocks new Work payments.</Text>
+          </> : settingsPage === 'notifications' ? <>
+            <TouchableOpacity style={s.backLink} onPress={() => setSettingsPage('')}><Text style={s.link}>‹  Settings</Text></TouchableOpacity>
+            <Text style={s.pageIntro}>Choose the finance alerts this account receives.</Text>
+            <View style={s.policyDetails}>{[
+              ['approvals', 'Approval requests', 'When a payment needs an authorized approver.'], ['exceptions', 'Receipt and policy exceptions', 'When a receipt is missing or a payment needs review.'], ['weekly', 'Weekly spending summary', 'A weekly view of company spending and remaining pool.'],
+            ].map(([key, title, detail]) => <TouchableOpacity key={key} style={s.settingRow} onPress={() => setNotificationPrefs((current) => ({ ...current, [key]: !current[key] }))}><View style={{ flex: 1 }}><Text style={s.settingLabel}>{title}</Text><Text style={s.settingValue}>{detail}</Text></View><Badge tone={notificationPrefs[key] ? 'green' : 'blue'}>{notificationPrefs[key] ? 'ON' : 'OFF'}</Badge></TouchableOpacity>)}</View>
+            <Text style={s.policyFooter}>These settings only affect finance notifications in this demo.</Text>
+          </> : <>
+            <Text style={s.pageIntro}>Manage company spending and access.</Text>
+            <TouchableOpacity style={s.settingRow} onPress={() => setSettingsPage('policies')}><View style={s.settingIcon}><Text style={{ color: C.blue, fontWeight: '900' }}>✓</Text></View><View style={{ flex: 1 }}><Text style={s.settingLabel}>Policy</Text><Text style={s.settingValue}>Rules, approvals, and assignments</Text></View><Text style={s.chev}>›</Text></TouchableOpacity>
+            <TouchableOpacity style={s.settingRow} onPress={() => setSettingsPage('profile')}><View style={s.settingIcon}><Text style={{ color: C.blue }}>▣</Text></View><View style={{ flex: 1 }}><Text style={s.settingLabel}>Company profile</Text><Text style={s.settingValue}>Business details and verification</Text></View><Text style={s.chev}>›</Text></TouchableOpacity>
+            <TouchableOpacity style={s.settingRow} onPress={() => setSettingsPage('access')}><View style={s.settingIcon}><Text style={{ color: C.blue }}>♙</Text></View><View style={{ flex: 1 }}><Text style={s.settingLabel}>Team access</Text><Text style={s.settingValue}>Roles and permissions</Text></View><Text style={s.chev}>›</Text></TouchableOpacity>
+            <TouchableOpacity style={s.settingRow} onPress={() => setSettingsPage('notifications')}><View style={s.settingIcon}><Text style={{ color: C.blue }}>◌</Text></View><View style={{ flex: 1 }}><Text style={s.settingLabel}>Notifications</Text><Text style={s.settingValue}>Alerts for approvals and exceptions</Text></View><Text style={s.chev}>›</Text></TouchableOpacity>
+          </>}
+        </>}
+      </ScrollView>
+      <View style={s.tabbar}>{[['Overview', '⌂'], ['People', '♙'], ['Activity', '▤'], ['Settings', '⚙']].map(([name, icon]) => <TouchableOpacity key={name} onPress={() => { setTab(name); setSettingsPage(''); setPolicyForm(null); }} style={s.tabItem}><Text style={[s.tabIcon, { color: tab === name ? C.blue : '#9BA3AD' }]}>{icon}</Text><Text style={[s.tabLabel, { color: tab === name ? C.blue : '#9BA3AD' }]}>{name}</Text></TouchableOpacity>)}</View>
+    </> : <>
+      <ScrollView contentContainerStyle={s.content} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+        <Header eyebrow="ACME FIELD CO. · WORK" title={tab === 'Home' ? 'Good morning, Alex' : tab === 'Pay' ? 'Pay with Work' : tab === 'Wallet' ? 'Work Wallet' : 'Your activity'} right={<View style={s.avatar}><Text style={s.avatarText}>AM</Text></View>} />
+        {tab === 'Home' && <>
+          <View style={s.modeToggle}><View style={s.modePill}><Text style={s.modeOn}>Work</Text></View><Text style={s.modePersonal} onPress={() => notify('Personal account selected · Demo')}>Personal</Text><Text style={s.modeHint}>Company funded</Text></View>
+          <TouchableOpacity style={s.workWalletCard} onPress={() => { setTab('Wallet'); setPayStack(['payment-source']); }}>
+            <View style={s.workWalletTop}><View style={s.walletIcon}><Text style={{ fontSize: 21 }}>▣</Text></View><Badge tone="green">COMPANY FUNDED</Badge></View>
+            <Text style={s.workWalletTitle}>Work Wallet</Text><Text style={s.workWalletAmount}>{money(activePolicy ? activePolicy.monthlyLimit - employeeSpent : 0)} <Text style={s.workWalletSuffix}>available</Text></Text>
+            <Text style={s.workWalletNote}>Acme Field Co. · {activePolicy?.name || 'No active policy'}</Text>
+            <View style={s.workWalletRule}><Text style={s.workWalletRuleText}>View limits and payment rules</Text><Text style={s.chev}>›</Text></View>
+          </TouchableOpacity>
+          <TouchableOpacity style={s.scanButton} onPress={() => { setTab('Pay'); setPayStack(['payment-source']); }}><Text style={s.scanIcon}>▦</Text><View style={{ flex: 1 }}><Text style={s.scanTitle}>Scan to pay</Text><Text style={s.scanSub}>Check policy before confirming</Text></View><Text style={s.chevLight}>›</Text></TouchableOpacity>
+          <View style={s.policySummary}><View style={s.policyIcon}><Text style={{ color: C.green, fontWeight: '900' }}>✓</Text></View><View style={{ flex: 1 }}><Text style={s.txTitle}>Your spending policy</Text><Text style={s.txSub}>{activePolicy?.name || 'No active policy'} · {money(activePolicy?.transactionLimit)} per payment</Text></View><Text style={s.chev}>›</Text></View>
+          <SectionTitle>Recent Work payments <TouchableOpacity onPress={() => setTab('Activity')}><Text style={s.link}>See all →</Text></TouchableOpacity></SectionTitle>
+          <View style={s.card}>{transactions.filter((tx) => tx.employee === EMPLOYEE.name).slice(0, 3).map((tx) => <TxRow key={tx.id} tx={tx} policy={activePolicy} />)}</View>
+        </>}
+
+        {tab === 'Wallet' && <>
+          <Text style={s.pageIntro}>Company funds allocated for approved business expenses.</Text>
+          <View style={s.employeeBalance}><Text style={s.balanceEyebrow}>AVAILABLE THIS MONTH</Text><Text style={s.employeeAmount}>{money(activePolicy ? activePolicy.monthlyLimit - employeeSpent : 0)}</Text><Text style={s.smallMuted}>{money(employeeSpent)} spent · resets 1 Jan</Text><View style={s.progressTrack}><View style={[s.progressFill, { width: `${activePolicy ? Math.min(100, employeeSpent / activePolicy.monthlyLimit * 100) : 0}%` }]} /></View><Text style={s.walletFoot}>Allocation from Acme Field Co. · not personal funds</Text></View>
+          <SectionTitle>Effective policy <Badge tone={activePolicy ? 'green' : 'red'}>{activePolicy?.status || 'UNASSIGNED'}</Badge></SectionTitle>
+          {activePolicy ? <View style={s.policyDetails}><Text style={s.txTitle}>{activePolicy.name}</Text><Text style={s.txSub}>{activePolicy.description}</Text><View style={s.detailLine}><Text style={s.detailLabel}>Per payment</Text><Text style={s.detailValue}>{money(activePolicy.transactionLimit)}</Text></View><View style={s.detailLine}><Text style={s.detailLabel}>Approval above</Text><Text style={s.detailValue}>{money(activePolicy.approvalThreshold)}</Text></View><View style={s.detailLine}><Text style={s.detailLabel}>Receipt from</Text><Text style={s.detailValue}>{money(activePolicy.receiptThreshold)}</Text></View><Text style={s.fieldLabel}>Allowed categories</Text><View style={s.chipWrap}>{activePolicy.categories.map((category) => <Badge key={category}>{category}</Badge>)}</View><Text style={s.policyFooter}>Need a change? Contact your company admin.</Text></View> : <View style={s.infoBox}><Text style={s.infoTitle}>No active policy assigned</Text><Text style={s.infoText}>Contact your company admin before making a Work payment.</Text></View>}
+          <PrimaryButton onPress={() => { setTab('Pay'); setPayStack(['payment-source']); }}>Pay with Work</PrimaryButton>
+        </>}
+
+        {tab === 'Pay' && <>
+          {payState !== 'confirmation' && <TouchableOpacity style={s.backLink} onPress={() => payState === 'receipt-purpose' ? setPayStack(['payment-source']) : setTab('Home')}><Text style={s.link}>‹  {payState === 'receipt-purpose' ? 'Back' : 'Cancel'}</Text><Text style={s.stepText}>{payState === 'receipt-purpose' ? 'STEP 2 OF 2' : 'WORK PAYMENT'}</Text></TouchableOpacity>}
+          {payState !== 'confirmation' ? <>
+            <View style={s.paymentCard}><View style={s.merchantAvatar}><Text style={{ fontSize: 25 }}>🚕</Text></View><Text style={s.paymentMerchant}>City Cab Co.</Text><Text style={s.paymentMeta}>Verified business · UPI QR</Text><TextInput style={s.amountInput} value={amount} onChangeText={(value) => setAmount(value.replace(/[^0-9]/g, ''))} keyboardType="number-pad" maxLength={6} accessibilityLabel="Payment amount" selectTextOnFocus /><Text style={s.paymentMeta}>Travel · Central District</Text></View>
+            <View style={[s.decisionCard, decision.outcome === 'allow' ? s.decisionAllowed : decision.outcome === 'approval-required' ? s.decisionApproval : s.decisionDeclined]}><Text style={s.decisionTitle}>{decision.outcome === 'allow' ? 'Allowed by company policy' : decision.outcome === 'approval-required' ? 'Approval required' : 'Payment declined'}</Text><Text style={s.decisionReason}>{decision.reason}</Text><Text style={s.decisionPolicy}>Rule: {activePolicy?.name || 'No active policy'}</Text></View>
+            {aiSignal && decision.outcome !== 'decline' && <View style={s.aiNote}><Text style={s.aiTitle}>AI suggests a finance review</Text><Text style={s.aiText}>{aiSignal.reason}</Text><Text style={s.aiFoot}>This does not change your policy result.</Text></View>}
+            <View style={s.sourceCard}><View style={s.walletIcon}><Text style={{ fontSize: 19 }}>▣</Text></View><View style={{ flex: 1 }}><Text style={s.txTitle}>Work Wallet</Text><Text style={s.txSub}>Acme Field Co. · {money(activePolicy ? activePolicy.monthlyLimit - employeeSpent : 0)} available</Text></View><Badge tone="green">SELECTED</Badge></View>
+            <Text style={s.fieldLabel}>Business purpose</Text><TextInput style={s.input} value={purposeText} onChangeText={setPurposeText} placeholder="e.g. Visit to the North office" returnKeyType="done" />
+            {payState === 'payment-source' ? <>
+              <PrimaryButton disabled={decision.outcome === 'decline' || !purposeText.trim()} onPress={makePayment}>{decision.outcome === 'approval-required' ? 'Continue to request approval' : 'Continue securely'}</PrimaryButton>
+              <Text style={s.centerHint}>{decision.outcome === 'decline' ? 'Change the amount or contact your company admin.' : 'You’ll review the receipt requirement before confirming.'}</Text>
+            </> : <>
+              <Text style={s.fieldLabel}>Receipt</Text>
+              {Number(amount) >= (activePolicy?.receiptThreshold || 0) ? <TouchableOpacity style={s.receiptButton} onPress={() => setReceipt((current) => !current)}><View style={s.receiptIcon}><Text style={{ color: C.blue, fontWeight: '900' }}>＋</Text></View><View style={{ flex: 1 }}><Text style={s.txTitle}>{receipt ? 'Receipt added' : 'Add a receipt'}</Text><Text style={s.txSub}>{receipt ? 'Demo receipt · eligible for payment matching' : `Required for payments from ${money(activePolicy?.receiptThreshold)}`}</Text></View><Text style={s.chev}>{receipt ? '✓' : '›'}</Text></TouchableOpacity> : <View style={s.infoBox}><Text style={s.infoText}>No receipt required for this amount.</Text></View>}
+              <View style={s.infoBox}><Text style={s.infoTitle}>Before you confirm</Text><Text style={s.infoText}>Policy allows this payment. {aiSignal ? 'Finance may review the unusual spend after payment.' : 'Your company policy remains attached to this record.'} {Number(amount) >= (activePolicy?.receiptThreshold || 0) && !receipt ? 'You can pay now and add the receipt later.' : ''}</Text></View>
+              <Text style={s.centerHint}>Company funds are used only after you confirm.</Text>
+            </>}
+          </> : <View style={s.successCard}>
+            <View style={[s.successIcon, lastPayment?.outcome === 'approval-required' && s.pendingIcon]}><Text style={s.successIconText}>{lastPayment?.outcome === 'approval-required' ? '…' : '✓'}</Text></View>
+            <Text style={s.successTitle}>{lastPayment?.outcome === 'approval-required' ? 'Approval requested' : 'Payment complete'}</Text>
+            <Text style={s.paymentMeta}>{money(lastPayment?.amount)} · City Cab Co.</Text>
+            <Text style={s.successPurpose}>{lastPayment?.outcome === 'approval-required' ? `Waiting for ${activePolicy?.approver || 'an authorized approver'}.` : 'Paid from Work Wallet'}</Text>
+            <View style={s.successDetails}><Text style={s.detailLabel}>Policy</Text><Text style={s.detailValue}>{lastPayment?.policyName}</Text><Text style={s.detailLabel}>Decision</Text><Text style={s.detailValue}>{lastPayment?.decisionReason}</Text>{lastPayment?.aiSignal && <><Text style={s.detailLabel}>AI review</Text><Text style={s.detailValue}>Finance review suggested · payment was not blocked.</Text></>}</View>
+            <PrimaryButton onPress={resetPayment}>Done</PrimaryButton>
+          </View>}
+        </>}
+
+        {tab === 'Activity' && <>
+          <Text style={s.pageIntro}>Your Work payments and their policy status.</Text>
+          <View style={s.card}>{transactions.filter((tx) => tx.employee === EMPLOYEE.name).map((tx) => <TxRow key={tx.id} tx={tx} policy={policies.find((policy) => policy.id === tx.policyId)} />)}</View>
+        </>}
+      </ScrollView>
+      {tab === 'Pay' && payState === 'receipt-purpose' && <View style={s.payFooter}><PrimaryButton onPress={makePayment}>{decision.outcome === 'approval-required' ? 'Request approval' : `Pay ${money(amount)} from Work`}</PrimaryButton></View>}
+      {tab !== 'Pay' && <View style={s.tabbar}>{[['Home', '⌂'], ['Pay', '▦'], ['Wallet', '▣'], ['Activity', '▤']].map(([name, icon]) => <TouchableOpacity key={name} onPress={() => { setTab(name); if (name === 'Pay') setPayStack(['payment-source']); }} style={s.tabItem}><Text style={[s.tabIcon, { color: tab === name ? C.blue : '#9BA3AD' }]}>{icon}</Text><Text style={[s.tabLabel, { color: tab === name ? C.blue : '#9BA3AD' }]}>{name}</Text></TouchableOpacity>)}</View>}
+    </>}
+    {notice !== '' && <View style={s.toast}><Text style={s.toastText}>{notice}</Text></View>}
+  </SafeAreaView>;
+}
+
+const s = StyleSheet.create({
+  safe: { flex: 1, backgroundColor: C.bg }, content: { paddingHorizontal: 18, paddingBottom: 94 }, topbar: { height: 52, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }, brand: { flexDirection: 'row', alignItems: 'baseline' }, brandPay: { fontSize: 24, fontWeight: '900', color: C.blue, letterSpacing: -1.8 }, brandTm: { fontSize: 24, fontWeight: '900', color: C.cyan, letterSpacing: -1.8 }, brandTeams: { fontSize: 9, letterSpacing: 1.3, fontWeight: '800', color: C.muted, marginLeft: 5 }, roleSwitch: { height: 34, borderRadius: 18, backgroundColor: '#fff', paddingHorizontal: 11, flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 1, borderColor: C.line }, roleDot: { color: C.green, fontSize: 8 }, roleText: { fontSize: 11, fontWeight: '700', color: C.ink }, chev: { color: C.muted, fontSize: 19 }, chevLight: { color: '#fff', fontSize: 20 }, header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 13, paddingBottom: 18 }, eyebrow: { fontSize: 9, letterSpacing: 1, fontWeight: '800', color: C.muted, marginBottom: 5 }, title: { fontSize: 23, fontWeight: '800', color: C.ink, letterSpacing: -0.5 }, avatar: { width: 37, height: 37, borderRadius: 19, backgroundColor: '#DDE9FC', alignItems: 'center', justifyContent: 'center', marginLeft: 10 }, avatarText: { color: C.blue, fontWeight: '800', fontSize: 11 }, companyLine: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 16 }, companyLogo: { width: 37, height: 37, borderRadius: 12, backgroundColor: '#E6EEFB', alignItems: 'center', justifyContent: 'center' }, companyName: { fontSize: 13, fontWeight: '800', color: C.ink }, smallMuted: { fontSize: 10, color: C.muted, marginTop: 3 }, balanceCard: { backgroundColor: C.blue, borderRadius: 20, padding: 17, marginBottom: 22 }, balanceHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }, balanceEyebrow: { color: '#B8CCF4', fontSize: 9, fontWeight: '800', letterSpacing: 1 }, poolAmount: { fontSize: 32, color: '#fff', fontWeight: '800', letterSpacing: -1, marginTop: 12 }, balanceCaption: { fontSize: 11, color: '#CAD8F4', marginTop: 2 }, progressTrack: { height: 5, backgroundColor: 'rgba(255,255,255,.22)', borderRadius: 4, marginTop: 14, overflow: 'hidden' }, progressFill: { height: 5, backgroundColor: C.cyan, borderRadius: 4 }, balanceFoot: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 8 }, balanceFootText: { fontSize: 9, color: '#D9E4F8' }, sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 5, marginBottom: 10 }, sectionTitle: { fontSize: 15, fontWeight: '800', color: C.ink }, card: { backgroundColor: '#fff', borderRadius: 16, paddingHorizontal: 13, marginBottom: 18, borderWidth: 1, borderColor: C.line }, txRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: '#F0F2F5', gap: 9 }, txIcon: { width: 39, height: 39, borderRadius: 14, backgroundColor: '#F5F7FA', alignItems: 'center', justifyContent: 'center' }, txTitle: { fontSize: 11, color: C.ink, fontWeight: '800' }, txSub: { fontSize: 9, color: C.muted, marginTop: 3 }, txAmount: { fontSize: 11, color: C.ink, fontWeight: '800', marginBottom: 5 }, badge: { overflow: 'hidden', borderRadius: 10, paddingHorizontal: 7, paddingVertical: 4, fontSize: 8, fontWeight: '800', letterSpacing: 0.3 }, exceptionLine: { fontSize: 9, color: C.amber, fontWeight: '700', marginTop: 3 }, pageIntro: { fontSize: 11, lineHeight: 17, color: C.muted, marginBottom: 16 }, primaryButton: { backgroundColor: C.blue, borderRadius: 14, minHeight: 48, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, marginTop: 8, marginBottom: 10 }, primaryText: { color: '#fff', fontSize: 12, fontWeight: '800' }, disabledButton: { backgroundColor: '#AAB5C5' }, secondaryButton: { minHeight: 44, borderRadius: 13, backgroundColor: '#fff', borderWidth: 1, borderColor: C.line, justifyContent: 'center', alignItems: 'center', marginBottom: 12 }, secondaryText: { color: C.blue, fontSize: 11, fontWeight: '800' }, personRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: '#F0F2F5', gap: 10 }, personAvatar: { width: 34, height: 34, borderRadius: 17, backgroundColor: '#E9EFF9', alignItems: 'center', justifyContent: 'center' }, personInitial: { color: C.blue, fontSize: 10, fontWeight: '800' }, personBudget: { color: C.ink, fontSize: 10, fontWeight: '800' }, infoBox: { padding: 13, borderRadius: 14, backgroundColor: '#EEF4FC', marginBottom: 14 }, infoTitle: { fontSize: 11, color: C.ink, fontWeight: '800', marginBottom: 4 }, infoText: { fontSize: 10, color: C.muted, lineHeight: 15 }, exceptionCard: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 11, borderBottomWidth: 1, borderBottomColor: '#F0F2F5' }, exceptionTitle: { fontSize: 11, fontWeight: '800', color: C.ink }, exceptionDetail: { fontSize: 10, color: C.muted, lineHeight: 15, marginTop: 5 }, smallButton: { minHeight: 34, backgroundColor: C.paleBlue, paddingHorizontal: 11, borderRadius: 10, alignItems: 'center', justifyContent: 'center' }, smallButtonText: { color: C.blue, fontSize: 9, fontWeight: '800' }, reviewCard: { backgroundColor: '#fff', borderRadius: 15, padding: 13, marginBottom: 10, borderWidth: 1, borderColor: C.line }, reviewHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }, reviewEvidence: { borderTopWidth: 1, borderTopColor: C.line, paddingTop: 9, marginTop: 10 }, evidenceLabel: { fontSize: 8, color: C.muted, letterSpacing: 0.8, fontWeight: '800', marginTop: 5 }, evidenceText: { fontSize: 9, color: C.ink, lineHeight: 14, marginTop: 3 }, reviewActions: { flexDirection: 'row', gap: 8, marginTop: 11 }, rejectButton: { minHeight: 34, backgroundColor: '#FDEBEC', paddingHorizontal: 12, borderRadius: 10, alignItems: 'center', justifyContent: 'center' }, rejectText: { color: C.red, fontSize: 9, fontWeight: '800' }, policySummary: { backgroundColor: '#fff', borderWidth: 1, borderColor: C.line, borderRadius: 15, padding: 12, flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 18 }, policyIcon: { width: 33, height: 33, borderRadius: 11, backgroundColor: '#E5F5EF', alignItems: 'center', justifyContent: 'center' }, tabbar: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 66, backgroundColor: '#fff', borderTopWidth: 1, borderTopColor: C.line, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', paddingBottom: 3 }, tabItem: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 52 }, tabIcon: { fontSize: 18, lineHeight: 21 }, tabLabel: { fontSize: 8, fontWeight: '700', marginTop: 2 }, roleMenu: { position: 'absolute', zIndex: 20, right: 15, top: 53, width: 235, backgroundColor: '#fff', borderRadius: 15, padding: 13, borderWidth: 1, borderColor: C.line, elevation: 8 }, menuTitle: { fontSize: 11, fontWeight: '800', color: C.ink, marginBottom: 7 }, menuOption: { flexDirection: 'row', alignItems: 'center', paddingVertical: 10, gap: 9 }, menuDot: { width: 9, height: 9, borderRadius: 5 }, menuOptionTitle: { fontSize: 11, fontWeight: '800', color: C.ink }, menuOptionSub: { fontSize: 9, color: C.muted, marginTop: 2 }, modeToggle: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#E8EBF0', borderRadius: 15, padding: 4, marginBottom: 14 }, modePill: { backgroundColor: '#fff', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 12 }, modeOn: { color: C.blue, fontSize: 10, fontWeight: '800' }, modePersonal: { paddingHorizontal: 12, color: C.muted, fontSize: 10, fontWeight: '700' }, modeHint: { marginLeft: 'auto', marginRight: 8, color: C.muted, fontSize: 8 }, workWalletCard: { backgroundColor: '#fff', borderRadius: 18, borderWidth: 1, borderColor: C.line, padding: 15, marginBottom: 11 }, workWalletTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }, walletIcon: { width: 37, height: 37, borderRadius: 12, backgroundColor: '#EAF2FF', alignItems: 'center', justifyContent: 'center' }, workWalletTitle: { color: C.ink, fontSize: 13, fontWeight: '800', marginTop: 11 }, workWalletAmount: { color: C.ink, fontSize: 25, fontWeight: '800', marginTop: 5 }, workWalletSuffix: { color: C.muted, fontSize: 10, fontWeight: '600' }, workWalletNote: { color: C.muted, fontSize: 9, marginTop: 4 }, workWalletRule: { borderTopWidth: 1, borderTopColor: C.line, marginTop: 12, paddingTop: 10, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }, workWalletRuleText: { color: C.blue, fontSize: 9, fontWeight: '800' }, scanButton: { backgroundColor: C.blue, borderRadius: 16, padding: 13, flexDirection: 'row', alignItems: 'center', gap: 11, marginBottom: 13 }, scanIcon: { width: 40, height: 40, borderRadius: 13, backgroundColor: 'rgba(255,255,255,.15)', color: '#fff', fontSize: 21, textAlign: 'center', textAlignVertical: 'center' }, scanTitle: { color: '#fff', fontSize: 13, fontWeight: '800' }, scanSub: { color: '#D2E2FF', fontSize: 9, marginTop: 3 }, paymentCard: { backgroundColor: '#fff', borderRadius: 18, borderWidth: 1, borderColor: C.line, alignItems: 'center', paddingVertical: 18, paddingHorizontal: 12, marginBottom: 12 }, merchantAvatar: { width: 52, height: 52, borderRadius: 18, backgroundColor: '#FFF2DB', alignItems: 'center', justifyContent: 'center' }, paymentMerchant: { fontSize: 15, fontWeight: '800', color: C.ink, marginTop: 8 }, paymentMeta: { fontSize: 9, color: C.muted, marginTop: 4 }, amountInput: { fontSize: 37, fontWeight: '800', color: C.ink, marginTop: 7, width: 220, height: 50, textAlign: 'center', paddingVertical: 0 }, decisionCard: { borderRadius: 13, padding: 11, marginBottom: 10, borderWidth: 1 }, decisionAllowed: { backgroundColor: '#E8F6F0', borderColor: '#C6EADD' }, decisionApproval: { backgroundColor: '#FFF5E6', borderColor: '#F5D8A7' }, decisionDeclined: { backgroundColor: '#FDEBEC', borderColor: '#F2C9CC' }, decisionTitle: { fontSize: 11, color: C.ink, fontWeight: '800' }, decisionReason: { fontSize: 10, color: C.ink, lineHeight: 15, marginTop: 3 }, decisionPolicy: { fontSize: 8, color: C.muted, marginTop: 5 }, aiNote: { backgroundColor: '#EEF4FC', padding: 11, borderRadius: 13, marginBottom: 10 }, aiTitle: { color: C.blue, fontSize: 10, fontWeight: '800' }, aiText: { color: C.ink, fontSize: 9, lineHeight: 14, marginTop: 4 }, aiFoot: { color: C.muted, fontSize: 8, marginTop: 4 }, sourceCard: { backgroundColor: '#fff', borderRadius: 14, borderWidth: 1.5, borderColor: C.blue, padding: 11, flexDirection: 'row', alignItems: 'center', gap: 9, marginBottom: 7 }, fieldLabel: { color: C.ink, fontSize: 10, fontWeight: '800', marginTop: 10, marginBottom: 5 }, input: { minHeight: 43, backgroundColor: '#fff', borderWidth: 1, borderColor: C.line, borderRadius: 11, paddingHorizontal: 11, paddingVertical: 9, color: C.ink, fontSize: 11, marginBottom: 7 }, centerHint: { textAlign: 'center', fontSize: 9, color: C.muted, lineHeight: 14, marginTop: 1, marginBottom: 13 }, receiptButton: { backgroundColor: '#fff', borderWidth: 1, borderColor: C.line, borderRadius: 13, padding: 11, flexDirection: 'row', alignItems: 'center', gap: 9, marginBottom: 9 }, receiptIcon: { width: 34, height: 34, backgroundColor: C.paleBlue, borderRadius: 10, alignItems: 'center', justifyContent: 'center' }, successCard: { backgroundColor: '#fff', borderRadius: 19, borderWidth: 1, borderColor: C.line, padding: 18, alignItems: 'center', marginTop: 24 }, successIcon: { width: 53, height: 53, borderRadius: 27, backgroundColor: '#E5F5EF', alignItems: 'center', justifyContent: 'center' }, pendingIcon: { backgroundColor: '#FFF3DE' }, successIconText: { color: C.green, fontSize: 26, fontWeight: '800' }, successTitle: { fontSize: 17, fontWeight: '800', color: C.ink, marginTop: 11 }, successPurpose: { color: C.muted, fontSize: 10, marginTop: 5 }, successDetails: { alignSelf: 'stretch', backgroundColor: '#F6F8FB', borderRadius: 12, padding: 11, marginTop: 16, gap: 3 }, detailLine: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: C.line }, detailLabel: { color: C.muted, fontSize: 9 }, detailValue: { color: C.ink, fontSize: 9, fontWeight: '700', marginBottom: 4 }, backLink: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 34, marginBottom: 7 }, stepText: { color: C.muted, fontSize: 8, fontWeight: '800', letterSpacing: 0.8 }, policyList: { marginTop: 12 }, policyCard: { backgroundColor: '#fff', borderWidth: 1, borderColor: C.line, borderRadius: 15, padding: 13, marginBottom: 9 }, policyCardHead: { flexDirection: 'row', alignItems: 'center' }, policyDescription: { color: C.muted, fontSize: 10, marginTop: 8 }, policyMeta: { color: C.ink, fontSize: 9, marginTop: 6 }, policyCardFoot: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: C.line }, policyDetails: { backgroundColor: '#fff', borderWidth: 1, borderColor: C.line, borderRadius: 15, padding: 13, marginBottom: 13 }, policyFooter: { color: C.muted, fontSize: 9, marginTop: 12 }, settingRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: C.line, gap: 10 }, settingIcon: { width: 31, height: 31, borderRadius: 10, backgroundColor: C.paleBlue, alignItems: 'center', justifyContent: 'center' }, settingLabel: { color: C.ink, fontSize: 11, fontWeight: '700' }, settingValue: { color: C.muted, fontSize: 9, marginTop: 3 }, formRow: { minHeight: 48, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: C.line }, amountField: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff', borderRadius: 10, borderWidth: 1, borderColor: C.line, paddingHorizontal: 9, height: 35, width: 105 }, currency: { color: C.muted, fontSize: 10 }, amountFieldInput: { flex: 1, color: C.ink, fontSize: 10, textAlign: 'right', paddingVertical: 0 }, chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 5, marginBottom: 8 }, chip: { minHeight: 31, paddingHorizontal: 10, borderRadius: 16, backgroundColor: '#fff', borderWidth: 1, borderColor: C.line, justifyContent: 'center' }, chipActive: { backgroundColor: C.paleBlue, borderColor: '#B9CFF5' }, chipText: { color: C.muted, fontSize: 9, fontWeight: '700' }, chipTextActive: { color: C.blue }, assignmentValue: { color: C.muted, fontSize: 9, marginTop: 2 }, conflictBox: { backgroundColor: '#FFF3DE', borderRadius: 12, padding: 11, marginTop: 10 }, conflictTitle: { color: C.amber, fontSize: 10, fontWeight: '800', marginBottom: 3 }, archiveButton: { minHeight: 42, alignItems: 'center', justifyContent: 'center', marginBottom: 15 }, archiveText: { color: C.red, fontSize: 10, fontWeight: '700' }, auditCard: { backgroundColor: '#fff', borderRadius: 14, paddingHorizontal: 12, marginBottom: 16, borderWidth: 1, borderColor: C.line }, auditRow: { paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: C.line }, auditEvent: { color: C.ink, fontSize: 10, fontWeight: '800' }, auditTime: { color: C.muted, fontSize: 8, marginTop: 4 }, auditText: { color: C.muted, fontSize: 8, marginVertical: 10 }, payFooter: { backgroundColor: C.bg, paddingHorizontal: 18, paddingTop: 7, paddingBottom: 7 }, toast: { position: 'absolute', bottom: 75, alignSelf: 'center', backgroundColor: '#17202E', paddingHorizontal: 15, paddingVertical: 11, borderRadius: 16 }, toastText: { color: '#fff', fontSize: 10, fontWeight: '700' },
+});

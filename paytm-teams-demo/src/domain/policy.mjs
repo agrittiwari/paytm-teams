@@ -29,6 +29,7 @@ export function evaluatePolicy(policy, payment) {
 
   const amount = Number(payment.amount) || 0;
   const monthlySpent = Number(payment.monthlySpent) || 0;
+  const availableFunds = payment.availableFunds == null ? null : Number(payment.availableFunds) || 0;
   const monthlyRemaining = Math.max(0, policy.monthlyLimit - monthlySpent);
   const category = payment.category || 'Travel';
   const method = payment.method || 'UPI QR';
@@ -46,6 +47,9 @@ export function evaluatePolicy(policy, payment) {
   if (amount > monthlyRemaining) {
     return { outcome: POLICY_OUTCOME.DECLINE, reason: `Only ${money(monthlyRemaining)} remains in your monthly allocation.` };
   }
+  if (availableFunds !== null && amount > availableFunds) {
+    return { outcome: POLICY_OUTCOME.DECLINE, reason: `The company pool has only ${money(availableFunds)} available.` };
+  }
   if (amount > policy.approvalThreshold) {
     return {
       outcome: POLICY_OUTCOME.APPROVAL,
@@ -57,6 +61,11 @@ export function evaluatePolicy(policy, payment) {
     outcome: POLICY_OUTCOME.ALLOW,
     reason: `${category} is permitted and this payment is within your limits.`,
   };
+}
+
+export function getRemainingAllowance(policy, monthlySpent, paymentAmount) {
+  if (!policy) return 0;
+  return Math.max(0, (Number(policy.monthlyLimit) || 0) - (Number(monthlySpent) || 0) - (Number(paymentAmount) || 0));
 }
 
 export function getAiReviewSignal(payment) {
